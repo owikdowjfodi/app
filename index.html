@@ -10,7 +10,7 @@
 
 <!-- ===== SEO / 社群分享標籤 ===== -->
 <meta name="description" content="免安裝的英文單字深度學習系統：即時連網查詢釋義與字源、視覺化詞綴拆解、每日測驗，以及 7 天間隔自動複習。學習紀錄預設保存在裝置，可選用雲端備份；翻譯與 AI 功能會連線到第三方。">
-<meta name="theme-color" content="#6C4BF6">
+<meta name="theme-color" content="#5845CC">
 <meta property="og:type" content="website">
 <meta property="og:title" content="🦊 單字探險家 ｜ 智慧英文單字深度學習與動態複習系統">
 <meta property="og:description" content="即時連網查詢英文單字的釋義與字源，視覺化拆解詞綴，並用 7 天間隔複習把單字真正記住。免註冊、免後端。">
@@ -771,7 +771,7 @@
 </div>
 
 <script src="vocabulary.js"></script>
-<script src="practice.js"></script>
+<script src="practice.js?v=271"></script>
 <script>
 /* =================================================================================
    🦊 單字探險家 — 智慧英文單字深度學習、拆解與動態複習系統
@@ -1455,7 +1455,7 @@ function closeNav() {
 }
 
 function switchTab(tab) {
-  if(state.activeTab==='speak'&&tab!=='speak')cancelActiveSpeech();
+  if(state.activeTab==='speak'&&tab!=='speak')spClearTimers();
   hideFeedbackBar(); // v2.2：切頁先收起上一個單元的作答列，作答資料仍保留。
   state.activeTab = tab;
   ['lexicon', 'affix', 'quiz', 'srs', 'speak', 'wordbook', 'reader', 'idea', 'playbook'].forEach(t => {
@@ -5904,11 +5904,16 @@ function collapseRepeats(text) {
  * @param {object} opts { lang, continuous, onInterim(text), onFinal(text), onError(code), onEnd(text) }
  * @returns {object|null} { stop() }
  */
-let activeSpeechSession=null;
-function cancelActiveSpeech(){activeSpeechSession?.abort();activeSpeechSession=null;}
+let activeSpeechSession=null,speechRelease=null;
+function cancelActiveSpeech(){if(activeSpeechSession){activeSpeechSession.abort();const release=activeSpeechSession.whenReleased?.();speechRelease=release;release?.then(()=>{if(speechRelease===release)speechRelease=null;});}activeSpeechSession=null;}
 function startRecognition(opts) {
- const o={continuous:true,...(opts||{})};if(!o.onInterrupted)o.onInterrupted=(text)=>{o.onInterim?.(text);showToast('辨識暫停，內容已保留，未送出；請按結束完成本次，或重新開始。','warn');};cancelActiveSpeech();const Ctor=window.SpeechRecognition||window.webkitSpeechRecognition;
- const session=window.WEPractice.createSpeechSession(o,{Recognition:Ctor,setTimeout,clearTimeout,captureAudio:()=>window.WEPractice.captureLocalAudio({mediaDevices:navigator.mediaDevices,MediaRecorder:window.MediaRecorder},recording=>{if(window.WEUpgrade){window.WEUpgrade.lastRecording={...recording,mode:lsGet('we_experience_v23',{}).lastMode||'free'};window.dispatchEvent(new CustomEvent('we-recorded'));showToast('本次口說聲音已保留，可回放／保存到我的錄音。','info');}},message=>showToast(message,'warn'))});activeSpeechSession=session;return session;
+ const o={continuous:true,...(opts||{})};if(!o.onInterrupted)o.onInterrupted=(text)=>{o.onInterim?.(text);showToast('辨識暫停，內容已保留，未送出；請按結束完成本次，或重新開始。','warn');};
+ cancelActiveSpeech();const Ctor=window.SpeechRecognition||window.webkitSpeechRecognition;
+ const local=window.WEUpgrade,mode=lsGet('we_experience_v23',{}).lastMode||'free';
+ const pending=local?.isLocalAudioBusy?.()?local.stopLocalAudio():speechRelease;
+ // Chromium desktop can use the same live audio track. Mobile implementations still need their own recognition input.
+ const ua=navigator.userAgent||'',shareAudioTrack=!/Android|iPhone|iPad|iPod|Mobile|CriOS|FxiOS/i.test(ua)&&Number((ua.match(/(?:Chrome|Edg)\/(\d+)/)||[])[1])>=135;
+ const session=window.WEPractice.createSpeechSession({...o,onAudioConflict:()=>showToast('裝置無法同時錄音及辨識；已保留可用錄音，正在恢復辨識。可另用本機錄音工具。','warn',6000)},{Recognition:Ctor,setTimeout,clearTimeout,shareAudioTrack,deferAudio:true,watchStart:true,beforeStart:pending,captureAudio:()=>window.WEPractice.captureLocalAudio({mediaDevices:navigator.mediaDevices,MediaRecorder:window.MediaRecorder},recording=>{if(local){local.lastRecording={...recording,mode};window.dispatchEvent(new CustomEvent('we-recorded'));showToast('本次口說聲音已保留，可回放／保存到我的錄音。','info');}},message=>showToast(message,'warn'),status=>local?.showAudioState?.(status))});activeSpeechSession=session;return session;
 }
 window.addEventListener('pagehide',cancelActiveSpeech);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)activeSpeechSession?.interrupt('hidden');});
@@ -6150,6 +6155,7 @@ function spRenderHome() {
 function spStage(html) {
   const el = $('#speak-stage');
   if (!el) return;
+  spClearTimers();
   el.innerHTML = html;
   el.classList.remove('animate-pop');
   void el.offsetWidth;
@@ -6157,6 +6163,7 @@ function spStage(html) {
   el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 function spStageTop() {
+  spClearTimers();
   const el = $('#speak-stage');
   if (el) el.innerHTML = '';
 }
@@ -6205,6 +6212,17 @@ function spReadBlockHtml(prefix, targetText) {
  * @param {string} ttsText 聽示範要唸的內容
  * @param {function} onScored 收到 {score, words, extras, saidText, seconds} 時呼叫
  */
+// A recording button reflects the browser's actual state, not merely the click.
+function spSpeechStatus(btn,el,phase,partial,startLabel,stopLabel,extra=''){
+ if(!btn?.isConnected)return;btn.dataset.recordState=phase;btn.disabled=phase==='stopping';
+ btn.textContent=phase==='closed'?startLabel:phase==='stopping'?'正在收尾…':stopLabel;
+ if(!el||phase==='closed')return;
+ const labels={starting:'正在取得麥克風／啟動辨識…',listening:'正在辨識',reconnecting:'正在重新連接，前文已保留',paused:'辨識暫停，未送出',stopping:'正在收尾，等候最後文字…'};
+ el.innerHTML='<div class="sp-msg" data-state="'+phase+'"><span class="sp-rec-dot"></span>'+esc(labels[phase]||'')+(extra?' · '+esc(extra):'')+'</div>'+(partial?'<p class="sp-transcript">'+esc(partial)+'</p>':'');
+}
+function spSpeechResume(el,rec,text){
+ if(!el?.isConnected)return;const b=document.createElement('button');b.type='button';b.className='we-btn we-btn-ghost we-btn-sm';b.textContent='繼續辨識';b.onclick=()=>rec()?.resume();el.append(b);
+}
 function spBindReadBlock(prefix, getTarget, ttsText, onScored) {
   const recBtn = $('#' + prefix + '-rec');
   const listenBtn = $('#' + prefix + '-listen');
@@ -6233,49 +6251,23 @@ function spBindReadBlock(prefix, getTarget, ttsText, onScored) {
     if (onScored) onScored({ score: pct, words: res.words, extras: res.extras, saidText: saidText, seconds: seconds });
   }
 
-  if (recBtn) {
-    recBtn.addEventListener('click', function () {
-      if (rec) { rec.stop(); return; }
-      resultEl.innerHTML = '';
-      startedAt = Date.now();
-      statusEl.innerHTML = '<span class="sp-rec"><span class="sp-rec-dot"></span>錄音中…（再按一次結束）</span>';
-      recBtn.textContent = '⏹️ 結束錄音';
-      elapsedTimer = spAddTimer(setInterval(function () {
-        statusEl.innerHTML = '<span class="sp-rec"><span class="sp-rec-dot"></span>錄音中 ' +
-          ((Date.now() - startedAt) / 1000).toFixed(1) + ' 秒…（再按一次結束）</span>';
-      }, 200));
-      rec = startRecognition({
-        lang: 'en-US',
-        onInterim: function (t) { statusEl.innerHTML = '<span class="sp-rec"><span class="sp-rec-dot"></span>錄音中…<span class="text-[#3C3A4A]"> ' + esc(t) + '</span></span>'; },
-        onError: function (code) {
-          if (elapsedTimer) clearInterval(elapsedTimer);
-          statusEl.innerHTML = '<span style="color:#E03E43">' + esc(speechErrZh(code)) + '</span>';
-          recBtn.textContent = '🎙️ 開始錄音';
-          rec = null;
-        },
-        onEnd: function (finalText) {
-          if (elapsedTimer) clearInterval(elapsedTimer);
-          recBtn.textContent = '🎙️ 開始錄音';
-          rec = null;
-          const seconds = (Date.now() - startedAt) / 1000;
-          if (!finalText) { statusEl.innerHTML = '<span style="color:#96701A">沒有辨識到內容，請再試一次（或用手動輸入）。</span>'; return; }
-          statusEl.innerHTML = '<span style="color:#0F7A54">✅ 辨識完成</span>';
-          finish(finalText, seconds);
-        }
-      });
-      if (!rec) { if (elapsedTimer) clearInterval(elapsedTimer); recBtn.textContent = '🎙️ 開始錄音'; }
-    });
-  }
-
-  if (manualBtn) {
-    manualBtn.addEventListener('click', function () {
-      const t = window.prompt('把你剛剛唸的內容打出來（英文）', '');
-      if (t === null) return;
-      if (!t.trim()) return;
-      statusEl.innerHTML = '<span style="color:#96701A">⌨️ 使用手動輸入比對</span>';
-      finish(t.trim(), 0);
-    });
-  }
+  let phase='closed',partial='',seconds=0;
+  const startLabel='🎙️ 開始錄音',stopLabel='⏹️ 結束錄音';
+  function halt(){if(elapsedTimer){clearInterval(elapsedTimer);elapsedTimer=null;}}
+  function update(p,t=partial){if(phase==='listening'&&p!=='listening'&&elapsedTimer)seconds+=(Date.now()-startedAt)/1000;phase=p;partial=t;spSpeechStatus(recBtn,statusEl,p,t,startLabel,stopLabel,seconds?seconds.toFixed(1)+' 秒':'');
+    if(p==='listening'&&!elapsedTimer){startedAt=Date.now();elapsedTimer=spAddTimer(setInterval(()=>{if(phase==='listening') {seconds+=(Date.now()-startedAt)/1000;startedAt=Date.now();spSpeechStatus(recBtn,statusEl,phase,partial,startLabel,stopLabel,seconds.toFixed(1)+' 秒');}},200));}
+    if(p!=='listening')halt();}
+  if(recBtn)recBtn.onclick=()=>{
+    if(rec&&!rec.isClosed()){rec.stop();return;}
+    rec=null;partial='';seconds=0;resultEl.innerHTML='';
+    rec=startRecognition({lang:'en-US',onState:update,onInterim:t=>{partial=t;update(phase,t);},
+      onInterrupted:t=>{partial=t;spSpeechResume(statusEl,()=>rec,t);},
+      onCancelled:t=>{update('closed',t);rec=null;if(statusEl.isConnected)statusEl.textContent=t?'辨識已停止，未送出：'+t:'辨識已停止，未送出。';},
+      onError:(code,t)=>{rec=null;partial=t;update('closed',t);statusEl.textContent=speechErrZh(code)+(t?' 已辨識：'+t:'');},
+      onEnd:t=>{rec=null;update('closed',t);if(!statusEl.isConnected)return;if(!t){statusEl.textContent='沒有辨識到內容，請再試一次（或用手動輸入）。';return;}statusEl.textContent='辨識完成';finish(t,seconds);}
+    });if(rec?.isClosed())rec=null;
+  };
+  if(manualBtn)manualBtn.onclick=()=>{const t=window.prompt('把你剛剛唸的內容打出來（英文）',rec?.getText()||partial);if(t===null||!t.trim())return;rec?.abort();rec=null;halt();statusEl.textContent='使用手動輸入比對';finish(t.trim(),0);};
 }
 
 /* ---------- 口說統計卡（沒有 AI 也有回饋） ---------- */
@@ -6475,58 +6467,24 @@ function spRenderMock(set, aiAdvice) {
   const liveEl = $('#sp-mock-live');
   let rec = null, seconds = 0, tick = null, transcript = '';
 
-  function stopAll(cancel) {
-    if (rec) { try { cancel?rec.abort():rec.stop(); } catch (e) { /* 忽略 */ } rec = null; }
-    if (tick) { clearInterval(tick); tick = null; }
-  }
-  $('#sp-mock-quit').addEventListener('click', function () { stopAll(true); spStageTop(); spRenderHome(); });
-
-  let submitted=false;
-  function judge() {
-    if(submitted||state.activeTab!=='speak')return;
-    if (!transcript || !transcript.trim()) { showToast('⚠️ 沒有收到任何內容，請再試一次或用手動輸入。', 'warn', 4000); return; }
-    submitted=true;spScoreAnswer(set, transcript, seconds);
-  }
-
-  if (recBtn && speechRecAvailable()) {
-    recBtn.addEventListener('click', function () {
-      if (rec) { stopAll(); return; }
-      transcript = '';submitted=false;
-      seconds = 0;
-      liveEl.textContent = '';
-      timeEl.textContent = spFmtTime(0);
-      recBtn.textContent = '⏹️ 結束回答';
-      tick = spAddTimer(setInterval(function () {
-        seconds++;
-        timeEl.textContent = spFmtTime(seconds);
-        if (seconds >= set.speakSeconds) { timeEl.classList.add('warn'); stopAll(); }
-      }, 1000));
-      rec = startRecognition({
-        lang: 'en-US', continuous: true, captureAudio: true,
-        onInterim: function (t) { liveEl.innerHTML = '<span class="sp-rec"><span class="sp-rec-dot"></span></span> ' + esc(t); },
-        onError: function (code,partial) {
-          transcript=partial||transcript;stopAll(true);
-          recBtn.textContent = '🎙️ 開始回答';
-          showToast('⚠️ ' + speechErrZh(code), 'warn', 6000);
-        },
-        onInterrupted: function(text,reason){transcript=text;if(tick){clearInterval(tick);tick=null;}liveEl.innerHTML='<p>'+esc(text)+'</p><p role="status">辨識暫停，內容已保留，未送出評分。</p><button id="sp-mock-resume" class="we-btn">繼續辨識</button>';$('#sp-mock-resume').onclick=()=>{if(!rec?.resume())return;liveEl.textContent=text;tick=spAddTimer(setInterval(()=>{seconds++;timeEl.textContent=spFmtTime(seconds);if(seconds>=set.speakSeconds)stopAll();},1000));};},
-        onEnd: function (finalText) {
-          recBtn.textContent = '🎙️ 開始回答';
-          transcript = finalText || liveEl.textContent.replace(/[^\x00-\x7F]/g, '').trim();
-          rec = null;
-          if (tick) { clearInterval(tick); tick = null; }
-          judge();
-        }
-      });
-    });
-  }
-  $('#sp-mock-manual').addEventListener('click', function () {
-    const t = window.prompt('把你說的內容打出來（英文）', transcript); 
-    if (t === null || !t.trim()) return;
-    stopAll(true);submitted=false;transcript = t.trim();
-    seconds = Math.max(1, Math.round(pronSplit(transcript).length / 2));
-    judge();
-  });
+  let phase='closed',submitted=false;
+  const startLabel='🎙️ 開始回答',stopLabel='⏹️ 結束回答';
+  function halt(){if(tick){clearInterval(tick);tick=null;}}
+  function stopAll(cancel){halt();if(rec&&!rec.isClosed()){if(cancel){rec.abort();rec=null;}else rec.stop();}}
+  function update(p,t=transcript){phase=p;transcript=t;spSpeechStatus(recBtn,liveEl,p,t,startLabel,stopLabel);if(p==='listening'&&!tick)tick=spAddTimer(setInterval(()=>{seconds++;timeEl.textContent=spFmtTime(seconds);if(seconds>=set.speakSeconds){timeEl.classList.add('warn');stopAll();}},1000));if(p!=='listening')halt();}
+  $('#sp-mock-quit').onclick=()=>{stopAll(true);spStageTop();spRenderHome();};
+  function judge(){if(submitted||state.activeTab!=='speak'||!liveEl.isConnected)return;if(!transcript.trim()){showToast('沒有收到任何內容，請再試一次或用手動輸入。','warn',4000);return;}submitted=true;spScoreAnswer(set,transcript,seconds);}
+  if(recBtn)recBtn.onclick=()=>{
+    if(rec&&!rec.isClosed()){stopAll();return;}
+    rec=null;transcript='';submitted=false;seconds=0;timeEl.classList.remove('warn');timeEl.textContent=spFmtTime(0);
+    rec=startRecognition({lang:'en-US',continuous:true,captureAudio:true,onState:update,onInterim:t=>update(phase,t),
+      onInterrupted:t=>spSpeechResume(liveEl,()=>rec,t),
+      onCancelled:t=>{rec=null;update('closed',t);liveEl.textContent=t?'辨識已停止，未送出：'+t:'辨識已停止，未送出。';},
+      onError:(code,t)=>{rec=null;update('closed',t);liveEl.textContent=speechErrZh(code)+(t?' 已辨識：'+t:'');},
+      onEnd:t=>{rec=null;update('closed',t);liveEl.textContent=t||'沒有辨識到內容。';judge();}
+    });if(rec?.isClosed())rec=null;
+  };
+  $('#sp-mock-manual').onclick=()=>{const t=window.prompt('把你說的內容打出來（英文）',rec?.getText()||transcript);if(t===null||!t.trim())return;stopAll(true);submitted=false;transcript=t.trim();seconds=Math.max(1,Math.round(pronSplit(transcript).length/2));judge();};
 }
 
 async function spScoreAnswer(set, transcript, seconds) {
@@ -6697,29 +6655,20 @@ function spStartRoleplay() {
     sending = false;
   }
 
-  function submit() {
-    const inp = $('#sp-rp-input');
-    const v = inp.value.trim();
-    if (!v) return;
-    inp.value = '';
-    send(v);
-  }
-  $('#sp-rp-send').addEventListener('click', submit);
-  $('#sp-rp-input').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
-
-  const rpRec = $('#sp-rp-rec');
-  if (rpRec) {
-    let r = null;
-    rpRec.addEventListener('click', function () {
-      if (r) { r.stop(); return; }
-      rpRec.textContent = '⏹️ 結束';
-      r = startRecognition({
-        lang: 'en-US',
-        onError: function (code) { rpRec.textContent = '🎙️ 用說的'; r = null; showToast('⚠️ ' + speechErrZh(code), 'warn', 5000); },
-        onEnd: function (t) { rpRec.textContent = '🎙️ 用說的'; r = null; if (t) send(t); }
-      });
-    });
-  }
+  let r=null,phase='closed';
+  const inp=$('#sp-rp-input'),hint=$('#sp-rp-hint'),rpRec=$('#sp-rp-rec');
+  function submit(){if(sending)return;const v=inp.value.trim();if(!v)return;r?.abort();r=null;inp.value='';send(v);}
+  $('#sp-rp-send').onclick=submit;
+  inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();submit();}});
+  const startLabel='🎙️ 用說的',stopLabel='⏹️ 結束';
+  function update(p,t){phase=p;spSpeechStatus(rpRec,hint,p,t,startLabel,stopLabel);}
+  if(rpRec)rpRec.onclick=()=>{if(sending)return;if(r&&!r.isClosed()){r.stop();return;}
+    r=startRecognition({lang:'en-US',onState:update,onInterim:t=>update(phase,t),onInterrupted:t=>spSpeechResume(hint,()=>r,t),
+      onCancelled:t=>{r=null;update('closed',t);if(t)inp.value=t;hint.textContent='辨識已停止，未送出。';},
+      onError:(code,t)=>{r=null;update('closed',t);if(t)inp.value=t;hint.textContent=speechErrZh(code);},
+      onEnd:t=>{r=null;update('closed',t);hint.textContent='';if(t&&inp.isConnected&&!sending)send(t);else if(t)inp.value=t;}
+    });if(r?.isClosed())r=null;
+  };
 }
 
 /* ---------- 跟讀 Shadowing ---------- */
@@ -6986,41 +6935,22 @@ function spStartFree() {
 
   const recBtn = $('#sp-fr-rec');
   if (!recBtn) return;
-  let rec = null, seconds = 0, tick = null, transcript = '';
-  recBtn.addEventListener('click', function () {
-    if (rec) { try { rec.stop(); } catch (e) { /* 忽略 */ } return; }
-    const limit = Math.max(20, Math.min(600, parseInt($('#sp-fr-time').value, 10) || 120));
-    transcript = ''; seconds = 0;
-    recBtn.textContent = '⏹️ 停止';
-    tick = spAddTimer(setInterval(function () {
-      seconds++;
-      $('#sp-fr-clock').textContent = spFmtTime(seconds);
-      if (seconds >= limit) { try { rec.stop(); } catch (e) { /* 忽略 */ } }
-    }, 1000));
-    rec = startRecognition({
-      lang: 'en-US', continuous: true, captureAudio: true,
-      onInterim: function (t) { $('#sp-fr-live').innerHTML = '<span class="sp-rec"><span class="sp-rec-dot"></span></span> ' + esc(t); },
-      onError: function (code) {
-        if (tick) clearInterval(tick);
-        recBtn.textContent = '🎙️ 開始計時並錄音';
-        rec = null;
-        showToast('⚠️ ' + speechErrZh(code), 'warn', 6000);
-      },
-      onInterrupted:function(text){if(tick){clearInterval(tick);tick=null;}transcript=text;$('#sp-fr-live').innerHTML='<p>'+esc(text)+'</p><p>辨識暫停，未提交。可手動停止保存，或繼續。</p><button id="sp-fr-resume" class="we-btn">繼續辨識</button>';$('#sp-fr-resume').onclick=()=>{if(!rec?.resume())return;tick=spAddTimer(setInterval(()=>{seconds++;$('#sp-fr-clock').textContent=spFmtTime(seconds);if(seconds>=limit)rec.stop();},1000));};},
-      onEnd: function (finalText) {
-        if (tick) clearInterval(tick);
-        recBtn.textContent = '🎙️ 開始計時並錄音';
-        rec = null;
-        transcript = finalText || '';
-        if (!transcript) { $('#sp-fr-out').innerHTML = '<p class="text-sm font-extrabold text-[#96701A]">沒有辨識到內容。</p>'; return; }
-        const stats = speechStats(transcript, seconds);
-        $('#sp-fr-out').innerHTML = '<p class="text-xs font-extrabold text-[#A5A2B8] mb-1">轉錄</p>' +
-          '<p class="text-sm font-bold leading-relaxed">' + esc(transcript) + '</p>' + spStatsHtml(stats, seconds);
-        spSaveRecord({ at: Date.now(), date: todayKey(), mode: 'free', part: currentQ || '自由口說', question: currentQ || '(自訂)', transcript: transcript, seconds: seconds, words: stats.words, wpm: stats.wpm, band: null, scores: null, xp: 8 });
-        spRenderHistory();
-      }
-    });
-  });
+  let rec=null,seconds=0,tick=null,transcript='',phase='closed',limit=120;
+  const live=$('#sp-fr-live'),clock=$('#sp-fr-clock'),out=$('#sp-fr-out'),startLabel='🎙️ 開始計時並錄音',stopLabel='⏹️ 停止';
+  function update(p,t=transcript){phase=p;transcript=t;spSpeechStatus(recBtn,live,p,t,startLabel,stopLabel);
+    if(p==='listening'&&!tick)tick=spAddTimer(setInterval(()=>{seconds++;clock.textContent=spFmtTime(seconds);if(seconds>=limit)rec?.stop();},1000));
+    if(p!=='listening'&&tick){clearInterval(tick);tick=null;}}
+  recBtn.onclick=()=>{
+    if(rec&&!rec.isClosed()){rec.stop();return;}
+    limit=Math.max(20,Math.min(600,parseInt($('#sp-fr-time').value,10)||120));transcript='';seconds=0;clock.textContent=spFmtTime(0);
+    rec=startRecognition({lang:'en-US',continuous:true,captureAudio:true,onState:update,onInterim:t=>update(phase,t),
+      onInterrupted:t=>spSpeechResume(live,()=>rec,t),
+      onCancelled:t=>{rec=null;update('closed',t);live.textContent=t?'辨識已停止，未送出：'+t:'辨識已停止，未送出。';},
+      onError:(code,t)=>{rec=null;update('closed',t);live.textContent=speechErrZh(code)+(t?' 已辨識：'+t:'');},
+      onEnd:t=>{rec=null;update('closed',t);if(!live.isConnected)return;live.textContent=t?'辨識完成':'沒有辨識到內容。';if(!t){out.textContent='沒有辨識到內容。';return;}const stats=speechStats(t,seconds);out.innerHTML='<p class="text-xs font-extrabold text-[#A5A2B8] mb-1">轉錄</p><p class="text-sm font-bold leading-relaxed">'+esc(t)+'</p>'+spStatsHtml(stats,seconds);
+        spSaveRecord({at:Date.now(),date:todayKey(),mode:'free',part:currentQ||'自由口說',question:currentQ||'(自訂)',transcript:t,seconds,words:stats.words,wpm:stats.wpm,band:null,scores:null,xp:8});spRenderHistory();}
+    });if(rec?.isClosed())rec=null;
+  };
 }
 
 /* ---------- 我的成績 ---------- */
@@ -11412,6 +11342,6 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 </script>
 <script src="app-config.js"></script>
-<script src="enhancements.js"></script>
+<script src="enhancements.js?v=271"></script>
 </body>
 </html>

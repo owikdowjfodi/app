@@ -1,4 +1,4 @@
-/* v2.7: pure dictionary / curriculum helpers and an explicit-end speech session. */
+/* v2.7.1: pure dictionary / curriculum helpers and an explicit-end speech session. */
 (function(root){
 'use strict';
 function key(s){return String(s||'').trim().toLowerCase();}
@@ -8,31 +8,63 @@ function spellingDefinition(word,defs){const w=key(word).replace(/[.*+?^${}()|[\
 function tierPool(all,rows,level){const groups={easy:new Set(),medium:new Set(),hard:new Set()};for(const r of rows||[])if(groups[r.level])groups[r.level].add(key(r.word));const unique=[...new Set((all||[]).map(key).filter(Boolean))];if(level==='legacy')return unique;return unique.filter(w=>level==='easy'?groups.easy.has(w):level==='hard'?groups.hard.has(w):!groups.easy.has(w)&&!groups.hard.has(w));}
 function createSpeechSession(o,env){
  const Ctor=env.Recognition;if(!Ctor){o.onError?.('unsupported','');return null;}
- let recognizer=null,generation=0,closed=false,requested=false,suspended=false,retries=0,restartTimer=null,endTimer=null,committed='',segmentFinal='',segmentInterim='',audio=null;
  const set=env.setTimeout||setTimeout,clear=env.clearTimeout||clearTimeout;
+ let recognizer=null,generation=0,closed=false,requested=false,suspended=false,retries=0,restartTimer=null,endTimer=null,startTimer=null,committed='',segmentFinal='',segmentInterim='',audio=null,audioAttempted=false,audioFallback=false,track=null,state='starting',launchId=0;
+ let release=Promise.resolve();
  function join(a,b){return [a,b].filter(Boolean).join(' ').trim();}
  const text=()=>join(committed,join(segmentFinal,segmentInterim));
  function commit(){committed=text();segmentFinal='';segmentInterim='';}
- function timers(){if(restartTimer!==null)clear(restartTimer);if(endTimer!==null)clear(endTimer);restartTimer=endTimer=null;}
- function complete(reason){if(closed)return;closed=true;timers();commit();audio?.stop?.();o.onEnd?.(committed,{reason});}
- function interrupt(reason){if(closed||requested)return;suspended=true;timers();commit();try{recognizer?.abort();}catch{}recognizer=null;audio?.pause?.();o.onInterrupted?.(committed,reason);}
- function start(){if(closed||suspended||requested)return;let r;try{r=new Ctor();}catch{closed=true;audio?.stop?.();o.onError?.('init-failed',text());return;}
+ function status(s){state=s;o.onState?.(s,text());}
+ function clearStart(){if(startTimer!==null)clear(startTimer);startTimer=null;}
+ function timers(){if(restartTimer!==null)clear(restartTimer);if(endTimer!==null)clear(endTimer);restartTimer=endTimer=null;clearStart();}
+ function detach(abort){const old=recognizer;recognizer=null;generation++;if(abort)try{old?.abort();}catch{}}
+ function stopAudio(){const old=audio;audio=null;track=null;if(old){try{release=Promise.resolve(old.stop?.()).catch(()=>{});}catch{}}return release;}
+ function complete(reason){if(closed)return;closed=true;timers();commit();detach(true);stopAudio();status('closed');o.onEnd?.(committed,{reason});}
+ function fail(code){if(closed)return;closed=true;timers();commit();detach(true);stopAudio();status('closed');o.onError?.(code,committed);}
+ function interrupt(reason){if(closed||requested||suspended)return;suspended=true;launchId++;timers();commit();detach(true);audio?.pause?.();status('paused');o.onInterrupted?.(committed,reason);}
+ function beginAudio(){if(closed||requested||audioAttempted||!o.captureAudio||!env.captureAudio)return null;audioAttempted=true;try{audio=env.captureAudio();}catch{o.onAudioUnavailable?.();}return audio;}
+ function retryWithoutAudio(reason){if(audioFallback||!audio||closed||requested)return false;audioFallback=true;timers();commit();detach(true);status('reconnecting');o.onAudioConflict?.(reason);stopAudio().then(()=>{if(!closed&&!suspended&&!requested)start();});return true;}
+ function restart(){commit();detach(false);if(retries++<3){status('reconnecting');restartTimer=set(()=>{restartTimer=null;start();},250);}else if(!retryWithoutAudio('repeated-end'))interrupt('repeated-end');}
+ function start(){if(closed||suspended||requested)return;let r;try{r=new Ctor();}catch{fail('init-failed');return;}
   const id=++generation;recognizer=r;r.lang=o.lang||'en-US';r.continuous=!!o.continuous;r.interimResults=true;r.maxAlternatives=1;
-  r.onresult=ev=>{if(closed||suspended||id!==generation)return;let fin='',interim='';for(const result of Array.from(ev.results||[])){const t=String(result?.[0]?.transcript||'').trim();if(result.isFinal)fin=join(fin,t);else interim=join(interim,t);}segmentFinal=fin;segmentInterim=interim;o.onInterim?.(text());};
-  r.onerror=ev=>{if(closed||suspended||id!==generation)return;const code=ev?.error||'error';if(code==='no-speech'&&o.continuous)return;if(code==='network'){interrupt(code);return;}const partial=text();closed=true;timers();try{r.abort();}catch{}audio?.stop?.();o.onError?.(code,partial);};
-  r.onend=()=>{if(closed||suspended||id!==generation)return;recognizer=null;if(requested){complete('manual');return;}if(!o.continuous){complete('service-end');return;}commit();if(retries++<3){restartTimer=set(()=>{restartTimer=null;start();},250);}else interrupt('repeated-end');};
-  try{r.start();}catch{interrupt('start-failed');}
+  const valid=()=>!closed&&!suspended&&id===generation;
+  r.onstart=()=>{if(!valid()||requested)return;clearStart();status('listening');if(!env.shareAudioTrack)beginAudio();};
+  r.onresult=ev=>{if(!valid())return;clearStart();if(!requested&&state!=='listening')status('listening');let fin='',interim='';for(const result of Array.from(ev.results||[])){const t=String(result?.[0]?.transcript||'').trim();if(result.isFinal)fin=join(fin,t);else interim=join(interim,t);}if(fin&&fin!==segmentFinal)retries=0;segmentFinal=fin;segmentInterim=interim;o.onInterim?.(text());};
+  r.onerror=ev=>{if(!valid())return;const code=ev?.error||'error';if(requested){complete('manual');return;}if(code==='no-speech'&&o.continuous){clearStart();if(env.watchStart)startTimer=set(()=>{if(valid()&&!requested){detach(true);restart();}},1500);return;}if((code==='audio-capture'||code==='aborted')&&retryWithoutAudio(code))return;if(code==='network'){interrupt(code);return;}fail(code);};
+  r.onend=()=>{if(!valid())return;clearStart();if(requested){complete('manual');return;}if(!o.continuous){complete('service-end');return;}restart();};
+  try{if(track&&track.readyState!=='ended')r.start(track);else r.start();if(env.watchStart&&valid()&&!requested&&state!=='listening')startTimer=set(()=>{if(valid()&&!requested)interrupt('start-timeout');},12000);}
+  catch{if(!retryWithoutAudio('start-failed'))interrupt('start-failed');}
  }
- const api={stop(){if(closed||requested)return;requested=true;suspended=false;timers();if(recognizer){try{recognizer.stop();}catch{complete('manual');}if(!closed)endTimer=set(()=>complete('manual'),1000);}else complete('manual');},abort(){if(closed)return;closed=true;timers();commit();try{recognizer?.abort();}catch{}audio?.stop?.();},resume(){if(closed||requested||!suspended)return false;suspended=false;retries=0;audio?.resume?.();start();return true;},interrupt,getText:text,isClosed:()=>closed};
- start();if(!closed&&o.captureAudio&&env.captureAudio){audio=env.captureAudio();if(closed)audio?.stop?.();}
+ const api={stop(){if(closed||requested)return;requested=true;suspended=false;timers();status('stopping');if(recognizer){try{recognizer.stop();}catch{complete('manual');}if(!closed)endTimer=set(()=>complete('manual'),1800);}else complete('manual');},abort(){if(closed)return;closed=true;timers();commit();detach(true);stopAudio();status('closed');o.onCancelled?.(committed);},resume(){if(closed||requested||!suspended)return false;suspended=false;retries=0;status('starting');audio?.resume?.();if(env.shareAudioTrack&&audio?.ready&&!track){const id=++launchId;Promise.resolve(audio.ready).then(t=>{if(!closed&&!suspended&&!requested&&id===launchId){track=t||null;start();}});}else start();return true;},interrupt,getText:text,isClosed:()=>closed,getState:()=>state,whenReleased:()=>release};
+ status('starting');
+ function launch(){if(closed||suspended||requested)return;if(env.shareAudioTrack&&o.captureAudio){const a=beginAudio();if(a?.ready){const id=++launchId;Promise.resolve(a.ready).then(t=>{if(closed||suspended||requested||id!==launchId)return;track=t||null;start();},()=>{if(id===launchId)start();});}else start();}else{start();if(!env.deferAudio&&!closed&&!suspended)beginAudio();}}
+ if(env.beforeStart)Promise.resolve(env.beforeStart).then(launch,launch);else launch();
  return api;
 }
-// Sound capture is independent of recognition restarts and is never uploaded here.
-function captureLocalAudio(env,onBlob,onError){let stream=null,recorder=null,stopped=false,paused=false;const chunks=[],started=Date.now();
- const stop=()=>{stopped=true;try{if(recorder&&recorder.state!=='inactive')recorder.stop();}catch{}stream?.getTracks().forEach(t=>t.stop());};
- if(!env.mediaDevices?.getUserMedia||!env.MediaRecorder){onError?.('此瀏覽器未提供聲音錄製；文字辨識仍可使用。');return {stop};}
- env.mediaDevices.getUserMedia({audio:true}).then(s=>{if(stopped){s.getTracks().forEach(t=>t.stop());return;}stream=s;const supported=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(type=>env.MediaRecorder.isTypeSupported?.(type));recorder=supported?new env.MediaRecorder(s,{mimeType:supported}):new env.MediaRecorder(s);recorder.ondataavailable=e=>{if(e.data?.size)chunks.push(e.data);};recorder.onstop=()=>{s.getTracks().forEach(t=>t.stop());if(chunks.length)onBlob({blob:new Blob(chunks,{type:recorder.mimeType||'audio/webm'}),type:recorder.mimeType||'audio/webm',at:Date.now(),duration:(Date.now()-started)/1000});};recorder.onerror=()=>{onError?.('聲音錄製中斷；已收到的片段會保留。');stop();};recorder.start(1000);if(paused&&recorder.state==='recording')recorder.pause();}).catch(err=>{stream?.getTracks().forEach(t=>t.stop());onError?.('未能保存聲音：'+(err.name||'error')+'；不會自動送出回答。');});
- return {stop,pause(){paused=true;try{if(recorder?.state==='recording')recorder.pause();}catch{}},resume(){paused=false;try{if(recorder?.state==='paused')recorder.resume();}catch{onError?.('聲音錄製未能繼續，請保留片段後重新錄製。');}}};
+// Local audio is never uploaded here. Stop waits for final dataavailable before releasing the tracks.
+function captureLocalAudio(env,onBlob,onError,onState){
+ const set=env.setTimeout||setTimeout,clear=env.clearTimeout||clearTimeout,now=env.now||Date.now;
+ let stream=null,recorder=null,stopped=false,finished=false,paused=false,started=0,activeSince=null,elapsed=0,stopTimer=null,resolveReady,resolveDone,readySettled=false,recError=false;
+ const chunks=[],ready=new Promise(r=>resolveReady=r),done=new Promise(r=>resolveDone=r);
+ function settleReady(track){if(!readySettled){readySettled=true;resolveReady(track||null);}}
+ function release(s){for(const t of s?.getTracks?.()||[])try{t.stop();}catch{}}
+ function measure(){if(activeSince!==null){elapsed+=Math.max(0,now()-activeSince);activeSince=null;}}
+ function finish(error){if(finished)return;finished=true;stopped=true;measure();if(stopTimer!==null)clear(stopTimer);settleReady(null);release(stream);stream=null;
+  let saved=false;if(chunks.length){const type=recorder?.mimeType||chunks.find(c=>c.type)?.type||'application/octet-stream';const blob=new Blob(chunks,{type});if(blob.size){saved=true;try{onBlob?.({blob,type,at:now(),duration:elapsed/1000});}catch{}}}
+  try{if(error)onError?.(error);else if(started&&!saved)onError?.('未收到有效聲音，請確認麥克風後重試；上一段錄音仍保留。');onState?.(saved?'saved':error||started?'error':'cancelled');}finally{resolveDone(saved);}
+ }
+ function stop(){if(stopped)return done;stopped=true;measure();if(!recorder){finish();return done;}onState?.('stopping');stopTimer=set(()=>finish('錄音收尾逾時；已收到的聲音會保留。'),2500);try{if(recorder.state!=='inactive')recorder.stop();}catch{finish('聲音錄製中斷；已收到的聲音會保留。');}return done;}
+ const api={ready,done,stop,pause(){paused=true;measure();try{if(recorder?.state==='recording')recorder.pause();}catch{}},resume(){paused=false;try{if(recorder?.state==='paused'){recorder.resume();activeSince=now();}else if(recorder?.state==='recording'&&activeSince===null)activeSince=now();}catch{onError?.('聲音錄製未能繼續；請先保留錄音再重試。');}},getState:()=>finished?'closed':stopped?'stopping':recorder?'recording':'permission'};
+ if(!env.mediaDevices?.getUserMedia||!env.MediaRecorder){finish('此瀏覽器不支援本機聲音錄製；文字辨識仍可使用。');return api;}
+ onState?.('permission');
+ function permissionError(err){if(!stopped)finish('無法錄音：'+(err?.name==='NotAllowedError'?'麥克風未獲允許。':err?.name==='NotReadableError'?'麥克風正被其他程式使用。':err?.name||'請確認麥克風。')+' 不會自動提交回答。');}
+ let request;try{request=env.mediaDevices.getUserMedia({audio:true});}catch(err){permissionError(err);return api;}
+ Promise.resolve(request).then(s=>{if(stopped){release(s);return;}stream=s;
+  const types=[undefined,'audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus','audio/webm'].filter(t=>!t||!env.MediaRecorder.isTypeSupported||env.MediaRecorder.isTypeSupported(t));
+  for(const type of types){let r;try{r=type?new env.MediaRecorder(s,{mimeType:type}):new env.MediaRecorder(s);recorder=r;r.ondataavailable=e=>{if(!finished&&recorder===r&&e.data?.size)chunks.push(e.data);};r.onstop=()=>{if(recorder===r&&!finished)finish(recError?'聲音錄製中斷；已收到的聲音會保留。':undefined);};r.onerror=()=>{if(recorder!==r||finished)return;recError=true;stop();};try{r.start(1000);}catch{if(r.state!=='inactive')throw Error('recorder start');r.start();}started=now()||1;activeSince=now();if(paused)api.pause();settleReady(s.getAudioTracks?.()[0]||s.getTracks?.().find(t=>t.kind==='audio'));onState?.('recording');return;}catch{if(r){r.ondataavailable=r.onstop=r.onerror=null;try{if(r.state!=='inactive')r.stop();}catch{}}recorder=null;}}
+  finish('此裝置未能啟動相容的錄音格式；請重試或使用其他瀏覽器。');
+ },permissionError);
+ return api;
 }
 const api={dictionaryDefinitions,groupDefinitions,spellingDefinition,tierPool,createSpeechSession,captureLocalAudio};root.WEPractice=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof window==='undefined'?globalThis:window);

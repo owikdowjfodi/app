@@ -465,7 +465,7 @@
   }
 
   // 獨立的本機錄音回放，不取代語音辨識、不將錄音上傳。
-  let recorder = null, stream = null, recordChunks = [], audioUrl = '', recording = false, micRequest = false, recordTimer = null, recorderView;
+  let captureJob=null,audioUrl='',recording=false,recordTimer=null,recorderView,localGeneration=0;
   function audioTools() {
     const box = document.getElementById('panel-speak');
     if (!box || box.querySelector('#up-audio-tools')) return;
@@ -473,7 +473,7 @@
       recorderView = document.createElement('div'); recorderView.id = 'up-audio-tools';
       recorderView.innerHTML = card('🎧 本機錄音回放與評分說明',
         '<p>本機分數是辨識文字吻合度；AI 四項回饋主要根據轉錄與文字統計，均屬練習參考，並非音素、重音或語調分析。</p>' +
-        '<p>下方錄音獨立於原有辨識功能。按下才要求麥克風權限；最多錄五分鐘，完成後可回放及下載。未按「保存到我的錄音」前，聲音只留在此頁記憶體；保存後留在本機錄音庫，不加入雲端備份。</p>' +
+        '<p>本機錄音與語音辨識使用同一裝置的麥克風。若裝置不支援同時運作，可分開使用。按下才要求麥克風權限；最多錄五分鐘，完成後可回放及下載。未按「保存到我的錄音」前，聲音只留在此頁記憶體；保存後留在本機錄音庫，不加入雲端備份。</p>' +
         '<div class="upgrade-actions">' + button('🎙️ 開始本機錄音', 'record-start') + button('⏹️ 停止並回放', 'record-stop', 'disabled') + '</div><p id="up-record-status" role="status">尚未錄音</p><audio id="up-record-audio" controls hidden></audio><a id="up-record-download" hidden>下載錄音</a>' + dataNotice());
     }
     box.insertBefore(recorderView, document.getElementById('speak-ai-status'));
@@ -482,44 +482,39 @@
     const r=api.lastRecording;if(!r?.blob||!recorderView)return;
     if(audioUrl)URL.revokeObjectURL(audioUrl);audioUrl=URL.createObjectURL(r.blob);
     const audio=recorderView.querySelector('#up-record-audio'),link=recorderView.querySelector('#up-record-download');
-    audio.src=audioUrl;audio.hidden=false;link.href=audioUrl;link.download='speaking-'+r.at+(r.type.includes('mp4')?'.m4a':r.type.includes('ogg')?'.ogg':'.webm');link.hidden=false;
+    audio.src=audioUrl;audio.hidden=false;link.href=audioUrl;link.download='speaking-'+r.at+(r.type.includes('mp4')?'.m4a':r.type.includes('ogg')?'.ogg':r.type.includes('wav')?'.wav':r.type.includes('webm')?'.webm':'.audio');link.hidden=false;
     recorderView.querySelector('#up-record-status').textContent='錄音已保留，可回放、下載或保存到我的錄音。';
   });
-  async function startAudio() {
-    if (recording || micRequest) return;
-    const status = document.getElementById('up-record-status');
-    if (!navigator.mediaDevices?.getUserMedia || !root.MediaRecorder) { status.textContent = '此瀏覽器不支援本機錄音；原有手動輸入及辨識模式仍可使用。'; return; }
-    micRequest = true; document.querySelector('[data-upgrade="record-start"]').disabled = true;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (state.activeTab !== 'speak') { stream.getTracks().forEach(t => t.stop()); stream = null; return; }
-      recordChunks = []; const chunks = recordChunks; recorder = new MediaRecorder(stream);
-      const activeRecorder = recorder, startedAt=Date.now(), mode=lsGet('we_experience_v23',{}).lastMode||'free';
-      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-      recorder.onstop = () => {
-        if (audioUrl) URL.revokeObjectURL(audioUrl);
-        const type = activeRecorder.mimeType || 'audio/webm', blob = new Blob(chunks, { type });
-        audioUrl = URL.createObjectURL(blob);
-        api.lastRecording = { blob: blob, type: type, at: Date.now(), duration: (Date.now()-startedAt)/1000, mode: mode };
-        root.dispatchEvent(new CustomEvent('we-recorded'));
-        const audio = recorderView.querySelector('#up-record-audio'), link = recorderView.querySelector('#up-record-download');
-        audio.src = audioUrl; audio.hidden = false; link.href = audioUrl; link.download = 'speaking-' + Date.now() + (type.includes('mp4') ? '.m4a' : type.includes('ogg') ? '.ogg' : '.webm'); link.hidden = false;
-        recorderView.querySelector('#up-record-status').textContent = '錄音已完成，可回放或下載；關閉此頁會清除暫存聲音。';
-      };
-      recorder.onerror = () => { stopAudio(); status.textContent = '錄音中斷，請重試；原有辨識功能仍保留。'; };
-      recorder.start(); recording = true; status.textContent = '🔴 本機錄音中…（最多五分鐘）';
-      recorderView.querySelector('[data-upgrade="record-stop"]').disabled = false;
-      recordTimer = setTimeout(stopAudio, 300000);
-    } catch (err) {
-      stream?.getTracks().forEach(t => t.stop()); stream = null;
-      status.textContent = '無法錄音：' + (err.name === 'NotAllowedError' ? '麥克風未獲允許；可使用原有手動輸入。' : err.message);
-    } finally { micRequest = false; recorderView.querySelector('[data-upgrade="record-start"]').disabled = recording; }
+  function showAudioState(phase){
+    if(!recorderView)return;
+    const status=recorderView.querySelector('#up-record-status'),start=recorderView.querySelector('[data-upgrade="record-start"]'),stop=recorderView.querySelector('[data-upgrade="record-stop"]');
+    const labels={permission:'正在申請麥克風權限…',recording:'本機錄音中',stopping:'正在收尾並保存聲音…',saved:'錄音已保留，可回放、下載或保存到我的錄音。',cancelled:'錄音已取消，上一段錄音仍保留。',error:'未能完成錄音，請確認權限或重試；上一段錄音仍保留。'};
+    status.dataset.audioState=phase;status.textContent=labels[phase]||status.textContent;
+    const busy=['permission','recording','stopping'].includes(phase);
+    start.disabled=busy;stop.disabled=!recording||phase==='stopping'||!busy;
+    if(busy||phase==='saved'||phase==='error'){const d=recorderView.closest('details');if(d)d.open=true;}
   }
-  function stopAudio() {
-    clearTimeout(recordTimer);
-    if (recorder && recorder.state !== 'inactive') recorder.stop();
-    stream?.getTracks().forEach(t => t.stop()); stream = null; recording = false;
-    if (recorderView) { recorderView.querySelector('[data-upgrade="record-start"]').disabled = false; recorderView.querySelector('[data-upgrade="record-stop"]').disabled = true; }
+  api.showAudioState=showAudioState;
+  api.isLocalAudioBusy=()=>recording;
+  api.stopLocalAudio=()=>stopAudio();
+  async function startAudio(){
+    if(recording)return;const status=document.getElementById('up-record-status');
+    if(typeof activeSpeechSession!=='undefined'&&activeSpeechSession&&!activeSpeechSession.isClosed()){status.textContent='請先結束目前口說辨識，再開始獨立本機錄音。';return;}
+    recording=true;const id=++localGeneration;showAudioState('permission');
+    const mode=lsGet('we_experience_v23',{}).lastMode||'free';
+    // Wait for any previous microphone release, then use the same capture lifecycle as speaking practice.
+    const prior=typeof activeSpeechSession!=='undefined'?activeSpeechSession?.whenReleased?.():null;
+    if(prior)await prior;else if(typeof speechRelease!=='undefined'&&speechRelease)await speechRelease;
+    if(id!==localGeneration)return;if(!recording||state.activeTab!=='speak'){recording=false;showAudioState('cancelled');return;}
+    const job=root.WEPractice.captureLocalAudio({mediaDevices:navigator.mediaDevices,MediaRecorder:root.MediaRecorder},
+      result=>{api.lastRecording={...result,mode};root.dispatchEvent(new CustomEvent('we-recorded'));},
+      message=>{showToast(message,'warn',6000);},phase=>{showAudioState(phase);if(phase==='recording')recordTimer=setTimeout(stopAudio,300000);});
+    captureJob=job;
+    job.done.then(()=>{if(captureJob!==job)return;clearTimeout(recordTimer);captureJob=null;recording=false;const start=recorderView?.querySelector('[data-upgrade="record-start"]'),stop=recorderView?.querySelector('[data-upgrade="record-stop"]');if(start)start.disabled=false;if(stop)stop.disabled=true;});
+  }
+  function stopAudio(){
+    clearTimeout(recordTimer);if(captureJob)return captureJob.stop();
+    if(!recording)return Promise.resolve();localGeneration++;recording=false;showAudioState('cancelled');return Promise.resolve();
   }
   spRenderHome = function () { original.spRenderHome(); audioTools(); };
   spStage = function () { original.spStage.apply(this, arguments); audioTools(); };
@@ -614,6 +609,6 @@
 /* v2.3 UI / 學習流程；載入失敗仍可使用原有九個單元。 */
 (function(){
   if(typeof document==='undefined'||typeof document.createElement!=='function')return;
-  const css=document.createElement('link');css.rel='stylesheet';css.href='experience.css';document.head.append(css);
-  const js=document.createElement('script');js.src='experience.js';js.async=true;js.onerror=function(){console.warn('新版導覽載入失敗，原有單元仍可使用。');};document.head.append(js);
+  const css=document.createElement('link');css.rel='stylesheet';css.href='experience.css?v=271';document.head.append(css);
+  const js=document.createElement('script');js.src='experience.js?v=271';js.async=true;js.onerror=function(){console.warn('新版導覽載入失敗，原有單元仍可使用。');};document.head.append(js);
 })();

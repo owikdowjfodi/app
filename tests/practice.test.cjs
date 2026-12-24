@@ -15,3 +15,27 @@ test('權限拒絕和網絡錯誤不自動送出；abort 和背景中斷保留�
 test('停止前還在等候麥克風許可，許可到達後立即釋放而不開始錄製',async()=>{let resolve,stops=0,recorders=0;class Recorder{constructor(){recorders++}}const audio=P.captureLocalAudio({mediaDevices:{getUserMedia:()=>new Promise(r=>resolve=r)},MediaRecorder:Recorder},()=>{});audio.stop();resolve({getTracks:()=>[{stop(){stops++}}]});await Promise.resolve();assert.equal(stops,1);assert.equal(recorders,0);});
 
 test('辨識服務自行結束時獨立聲音錄製不中止，手動完成才封存一次',()=>{let stops=0;const instances=[];class Recognition{constructor(){instances.push(this)}start(){}stop(){this.onend()}abort(){this.onend()}}const queue=[];const session=P.createSpeechSession({continuous:true,captureAudio:true},{Recognition,captureAudio:()=>({stop(){stops++}}),setTimeout:fn=>{queue.push(fn);return queue.length},clearTimeout(){}});instances[0].onend();assert.equal(stops,0);queue.shift()();instances[1].onend();assert.equal(stops,0);session.stop();assert.equal(stops,1);session.stop();assert.equal(stops,1);});
+
+function fakeCapture({empty=false,rejectDefault=false}={}){
+ let releases=0,now=1000,instances=[],calls=[],errors=[],saved=[],states=[];
+ const track={kind:'audio',readyState:'live',stop(){releases++;this.readyState='ended'}};
+ const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+ class Recorder{
+  static isTypeSupported(t){return t.includes('mp4')}
+  constructor(s,opts){if(rejectDefault&&!opts)throw Error('default unsupported');this.state='inactive';this.mimeType=opts?.mimeType||'audio/webm';instances.push(this);}
+  start(){this.state='recording'} pause(){this.state='paused'} resume(){this.state='recording'}
+  stop(){calls.push('stop');this.state='inactive'}
+  finish(){if(!empty)this.ondataavailable({data:new Blob(['test bytes'],{type:this.mimeType})});this.onstop();}
+ }
+ const api=P.captureLocalAudio({MediaRecorder:Recorder,mediaDevices:{getUserMedia:async()=>stream},now:()=>now},r=>saved.push(r),e=>errors.push(e),s=>states.push(s));
+ return{api,track,instances,errors,saved,states,calls,releaseCount:()=>releases,advance:ms=>now+=ms};
+}
+test('錄音收尾等待最後一段 dataavailable 才釋放麥克風；重複停止不重複保存',async()=>{
+ const f=fakeCapture();await f.api.ready;f.advance(2500);let p=f.api.stop();assert.equal(f.releaseCount(),0);assert.equal(f.saved.length,0);assert.equal(f.api.stop(),p);const r=f.instances[0];r.finish();assert.equal(await p,true);assert.equal(f.releaseCount(),1);assert.equal(f.saved[0].duration,2.5);assert.ok(f.saved[0].blob.size);r.finish();assert.equal(f.saved.length,1);assert.deepEqual(f.states,['permission','recording','stopping','saved']);
+});
+test('預設格式啟動失敗嘗試裝置支援的 MP4，保留真實 MIME',async()=>{const f=fakeCapture({rejectDefault:true});await f.api.ready;const p=f.api.stop();f.instances[0].finish();await p;assert.equal(f.saved[0].type,'audio/mp4');assert.equal(f.saved[0].blob.type,'audio/mp4');});
+test('空錄音不覆蓋之前的聲音；狀態顯示錯誤',async()=>{const f=fakeCapture({empty:true});await f.api.ready;const p=f.api.stop();f.instances[0].finish();assert.equal(await p,false);assert.equal(f.saved.length,0);assert.equal(f.errors.length,1);assert.equal(f.releaseCount(),1);assert.equal(f.states.at(-1),'error');});
+test('有聲音辨識後重置連續中斷上限；過期 recognizer 事件不污染新結果',()=>{const s=speech();let r=s.instances[0];for(let i=0;i<7;i++){s.result(r,'Sentence '+i);r.onend();s.tick();const old=r;r=s.instances.at(-1);s.result(old,'STALE');}s.result(r,'Last');s.api.stop();assert.equal(s.ends.length,1);assert.equal(s.interrupts.length,0);assert.ok(!s.ends[0].text.includes('STALE'));assert.ok(s.ends[0].text.includes('Last'));});
+test('桌面兼容模式等待音軌並交給辨識，停止前不提交',async()=>{let inst,ends=0,resolve;class R{constructor(){inst=this}start(t){this.track=t;this.onstart()}stop(){this.onend()}abort(){}}const track={readyState:'live'};const session=P.createSpeechSession({continuous:true,captureAudio:true,onEnd:()=>ends++},{Recognition:R,shareAudioTrack:true,captureAudio:()=>({ready:new Promise(r=>resolve=r),stop(){}})});assert.equal(inst,undefined);resolve(track);await Promise.resolve();assert.equal(inst.track,track);assert.equal(ends,0);session.stop();assert.equal(ends,1);});
+test('手機辨識成功啟動後才開啟獨立聲音；麥克風衝突釋放後恢復，不送出',async()=>{let instances=[],captures=0,release,stops=0,conflicts=0,ends=0;class R{constructor(){instances.push(this)}start(){}stop(){this.onend()}abort(){this.onend()}}const session=P.createSpeechSession({continuous:true,captureAudio:true,onEnd:()=>ends++,onAudioConflict:()=>conflicts++},{Recognition:R,deferAudio:true,captureAudio:()=>{captures++;return{stop(){stops++;return new Promise(r=>release=r)}}}});assert.equal(captures,0);instances[0].onstart();assert.equal(captures,1);instances[0].onerror({error:'audio-capture'});assert.equal(stops,1);assert.equal(conflicts,1);assert.equal(instances.length,1);release();await Promise.resolve();await Promise.resolve();assert.equal(instances.length,2);instances[1].onstart();assert.equal(captures,1);assert.equal(ends,0);session.stop();assert.equal(ends,1);});
+test('未收到原生 onstart 時啟動逾時只暫停，不提交',()=>{let timeout,interrupted=0,ends=0;class R{start(){}abort(){this.onend()}}const session=P.createSpeechSession({continuous:true,onInterrupted:()=>interrupted++,onEnd:()=>ends++},{Recognition:R,watchStart:true,setTimeout:f=>{timeout=f;return 1},clearTimeout(){}});timeout();assert.equal(interrupted,1);assert.equal(ends,0);assert.equal(session.getState(),'paused');session.abort();});

@@ -771,7 +771,7 @@
 </div>
 
 <script src="vocabulary.js"></script>
-<script src="practice.js?v=271"></script>
+<script src="practice.js?v=272"></script>
 <script>
 /* =================================================================================
    🦊 單字探險家 — 智慧英文單字深度學習、拆解與動態複習系統
@@ -5907,13 +5907,18 @@ function collapseRepeats(text) {
 let activeSpeechSession=null,speechRelease=null;
 function cancelActiveSpeech(){if(activeSpeechSession){activeSpeechSession.abort();const release=activeSpeechSession.whenReleased?.();speechRelease=release;release?.then(()=>{if(speechRelease===release)speechRelease=null;});}activeSpeechSession=null;}
 function startRecognition(opts) {
- const o={continuous:true,...(opts||{})};if(!o.onInterrupted)o.onInterrupted=(text)=>{o.onInterim?.(text);showToast('辨識暫停，內容已保留，未送出；請按結束完成本次，或重新開始。','warn');};
+ // 所有口說模式一律使用角色扮演已驗證的原生辨識路徑。
+ // 絕不在 SpeechRecognition 期間另開 MediaRecorder 或傳入另一條音軌。
+ const o={...(opts||{}),lang:'en-US',continuous:true,captureAudio:false};
+ if(!o.onInterrupted)o.onInterrupted=(text)=>{o.onInterim?.(text);showToast('辨識暫停，內容已保留，未送出；請按結束完成本次，或重新開始。','warn');};
+ const local=window.WEUpgrade;
+ if(local?.isLocalAudioBusy?.()){
+   // 保留上一段獨立錄音；等使用者停止及收尾後，再用一次實際點擊啟動辨識。
+   o.onState?.('closed','');o.onError?.('local-audio-busy','');showToast(speechErrZh('local-audio-busy'),'info',5000);local.openLocalAudioTools?.();return null;
+ }
  cancelActiveSpeech();const Ctor=window.SpeechRecognition||window.webkitSpeechRecognition;
- const local=window.WEUpgrade,mode=lsGet('we_experience_v23',{}).lastMode||'free';
- const pending=local?.isLocalAudioBusy?.()?local.stopLocalAudio():speechRelease;
- // Chromium desktop can use the same live audio track. Mobile implementations still need their own recognition input.
- const ua=navigator.userAgent||'',shareAudioTrack=!/Android|iPhone|iPad|iPod|Mobile|CriOS|FxiOS/i.test(ua)&&Number((ua.match(/(?:Chrome|Edg)\/(\d+)/)||[])[1])>=135;
- const session=window.WEPractice.createSpeechSession({...o,onAudioConflict:()=>showToast('裝置無法同時錄音及辨識；已保留可用錄音，正在恢復辨識。可另用本機錄音工具。','warn',6000)},{Recognition:Ctor,setTimeout,clearTimeout,shareAudioTrack,deferAudio:true,watchStart:true,beforeStart:pending,captureAudio:()=>window.WEPractice.captureLocalAudio({mediaDevices:navigator.mediaDevices,MediaRecorder:window.MediaRecorder},recording=>{if(local){local.lastRecording={...recording,mode};window.dispatchEvent(new CustomEvent('we-recorded'));showToast('本次口說聲音已保留，可回放／保存到我的錄音。','info');}},message=>showToast(message,'warn'),status=>local?.showAudioState?.(status))});activeSpeechSession=session;return session;
+ const session=window.WEPractice.createSpeechSession(o,{Recognition:Ctor,setTimeout,clearTimeout,watchStart:true,beforeStart:speechRelease});
+ activeSpeechSession=session;return session;
 }
 window.addEventListener('pagehide',cancelActiveSpeech);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)activeSpeechSession?.interrupt('hidden');});
@@ -5924,6 +5929,7 @@ function speechErrZh(code) {
     'not-allowed': '麥克風權限被拒絕。請在網址列左邊的鎖頭圖示允許麥克風，或改用手動輸入。',
     'service-not-allowed': '系統層級不允許語音辨識（Android WebView 常見）。請改用 Chrome 開啟本 App。',
     'audio-capture': '找不到麥克風。請確認裝置有麥克風，或改用手動輸入。',
+    'local-audio-busy': '請先停止上方本機錄音，等候聲音保存完成後，再按開始辨識。',
     'no-speech': '沒有聽到聲音，請再試一次。',
     'network': '語音辨識需要網路連線，請確認網路後再試。',
     'aborted': '辨識已中止。'
@@ -6437,6 +6443,7 @@ function spRenderMock(set, aiAdvice) {
       prepHtml +
       '<div class="mt-4">' +
         '<p class="text-xs font-extrabold text-[#A5A2B8] mb-2">🎙️ 按下開始，用英文回答（建議 ' + set.speakSeconds + ' 秒內講完；講不滿比講太短好）</p>' +
+        '<p class="text-xs text-[#A5A2B8] mb-2">與角色扮演使用相同語音辨識。需要聲音檔時，請分開使用上方本機錄音工具。</p>' +
         '<div class="flex flex-wrap items-center gap-3">' +
           (speechRecAvailable() ? '<button class="we-btn" id="sp-mock-rec">🎙️ 開始回答</button>' : '') +
           '<span class="sp-timer text-2xl" id="sp-mock-time">00:00</span>' +
@@ -6477,7 +6484,7 @@ function spRenderMock(set, aiAdvice) {
   if(recBtn)recBtn.onclick=()=>{
     if(rec&&!rec.isClosed()){stopAll();return;}
     rec=null;transcript='';submitted=false;seconds=0;timeEl.classList.remove('warn');timeEl.textContent=spFmtTime(0);
-    rec=startRecognition({lang:'en-US',continuous:true,captureAudio:true,onState:update,onInterim:t=>update(phase,t),
+    rec=startRecognition({lang:'en-US',onState:update,onInterim:t=>update(phase,t),
       onInterrupted:t=>spSpeechResume(liveEl,()=>rec,t),
       onCancelled:t=>{rec=null;update('closed',t);liveEl.textContent=t?'辨識已停止，未送出：'+t:'辨識已停止，未送出。';},
       onError:(code,t)=>{rec=null;update('closed',t);liveEl.textContent=speechErrZh(code)+(t?' 已辨識：'+t:'');},
@@ -6828,13 +6835,14 @@ async function spStartAiWord() {
       (entry.why ? '<p class="text-xs font-bold text-[#96701A] mt-2">🎓 ' + esc(entry.why) + '</p>' : '') +
       (syn ? '<p class="text-xs font-bold text-[#A5A2B8] mt-1">同義字：' + esc(syn) + '</p>' : '') +
       '<p class="text-xs font-extrabold text-[#A5A2B8] mt-3 mb-1">🎙️ 唸一次這個字（也可以唸下面的例句）</p>' +
-      spReadBlockHtml('sp-aw', function () { return entry.example ? (entry.word + ', ' + entry.example) : entry.word; }, entry.word + '. ' + (entry.example || ''), function (r) {
-        spSaveRecord({ at: Date.now(), date: todayKey(), mode: 'aiword', part: '每日單字', question: entry.word, transcript: r.saidText, seconds: Math.round(r.seconds || 0), words: pronSplit(r.saidText).length, wpm: 0, band: null, scores: null, pronScore: r.score, xp: 8 });
-        spRenderHistory();
-      }) +
+      spReadBlockHtml('sp-aw', entry.example ? (entry.word + ', ' + entry.example) : entry.word) +
       '<div id="sp-aw-ai" class="mt-3"></div>' +
     '</div>');
 
+  spBindReadBlock('sp-aw', function () { return entry.example ? (entry.word + ', ' + entry.example) : entry.word; }, entry.word + '. ' + (entry.example || ''), function (r) {
+    spSaveRecord({ at: Date.now(), date: todayKey(), mode: 'aiword', part: '每日單字', question: entry.word, transcript: r.saidText, seconds: Math.round(r.seconds || 0), words: pronSplit(r.saidText).length, wpm: 0, band: null, scores: null, pronScore: r.score, xp: 8 });
+    spRenderHistory();
+  });
   $('#sp-word-listen').addEventListener('click', function () { speak(entry.word, 'us'); });
   $('#sp-word-bank').addEventListener('click', function () {
     if (spAddToBank(entry)) { showToast('➕ 已加入「我的單字庫」。', 'info', 3000); spRenderHistory(); }
@@ -6909,7 +6917,7 @@ function spStartFree() {
   spStage('' +
     '<div class="we-card p-4">' +
       '<span class="sp-tagline">🎙️ 自由口說</span>' +
-      '<p class="text-xs font-bold text-[#A5A2B8] mt-2">自己設定題目（或直接用內建隨機題），按下開始就講，系統會幫你算字數、語速與填充詞。</p>' +
+      '<p class="text-xs font-bold text-[#A5A2B8] mt-2">自己設定題目（或直接用內建隨機題），開始語音辨識，系統會幫你算字數、語速與填充詞。需要聲音檔時，請分開使用上方本機錄音工具。</p>' +
       '<div class="flex flex-wrap gap-2 mt-3">' +
         '<button class="we-btn we-btn-ghost we-btn-sm" id="sp-fr-rand">🎲 隨機給我一題</button>' +
       '</div>' +
@@ -6919,7 +6927,7 @@ function spStartFree() {
         '<span class="text-xs font-extrabold text-[#A5A2B8]">秒</span>' +
       '</div>' +
       '<div class="mt-3">' +
-        (speechRecAvailable() ? '<button class="we-btn" id="sp-fr-rec">🎙️ 開始計時並錄音</button>' : '<p class="text-sm font-extrabold text-[#E03E43]">此瀏覽器不支援語音辨識，請改用 Chrome。</p>') +
+        (speechRecAvailable() ? '<button class="we-btn" id="sp-fr-rec">🎙️ 開始計時並辨識</button>' : '<p class="text-sm font-extrabold text-[#E03E43]">此瀏覽器不支援語音辨識，請改用 Chrome。</p>') +
         '<span class="sp-timer text-2xl ml-3" id="sp-fr-clock">00:00</span>' +
       '</div>' +
       '<div id="sp-fr-live" class="mt-3 text-sm font-bold text-[#3C3A4A]/80"></div>' +
@@ -6936,14 +6944,14 @@ function spStartFree() {
   const recBtn = $('#sp-fr-rec');
   if (!recBtn) return;
   let rec=null,seconds=0,tick=null,transcript='',phase='closed',limit=120;
-  const live=$('#sp-fr-live'),clock=$('#sp-fr-clock'),out=$('#sp-fr-out'),startLabel='🎙️ 開始計時並錄音',stopLabel='⏹️ 停止';
+  const live=$('#sp-fr-live'),clock=$('#sp-fr-clock'),out=$('#sp-fr-out'),startLabel='🎙️ 開始計時並辨識',stopLabel='⏹️ 停止';
   function update(p,t=transcript){phase=p;transcript=t;spSpeechStatus(recBtn,live,p,t,startLabel,stopLabel);
     if(p==='listening'&&!tick)tick=spAddTimer(setInterval(()=>{seconds++;clock.textContent=spFmtTime(seconds);if(seconds>=limit)rec?.stop();},1000));
     if(p!=='listening'&&tick){clearInterval(tick);tick=null;}}
   recBtn.onclick=()=>{
     if(rec&&!rec.isClosed()){rec.stop();return;}
     limit=Math.max(20,Math.min(600,parseInt($('#sp-fr-time').value,10)||120));transcript='';seconds=0;clock.textContent=spFmtTime(0);
-    rec=startRecognition({lang:'en-US',continuous:true,captureAudio:true,onState:update,onInterim:t=>update(phase,t),
+    rec=startRecognition({lang:'en-US',onState:update,onInterim:t=>update(phase,t),
       onInterrupted:t=>spSpeechResume(live,()=>rec,t),
       onCancelled:t=>{rec=null;update('closed',t);live.textContent=t?'辨識已停止，未送出：'+t:'辨識已停止，未送出。';},
       onError:(code,t)=>{rec=null;update('closed',t);live.textContent=speechErrZh(code)+(t?' 已辨識：'+t:'');},
@@ -11342,6 +11350,6 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 </script>
 <script src="app-config.js"></script>
-<script src="enhancements.js?v=271"></script>
+<script src="enhancements.js?v=272"></script>
 </body>
 </html>

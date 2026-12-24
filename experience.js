@@ -63,13 +63,13 @@
     function details(node,title){if(!node)return;if(node.parentElement?.parentElement?.matches('details.ex-details'))return node.parentElement.parentElement;const d=document.createElement('details');d.className='ex-details';const summary=document.createElement('summary');summary.textContent=title;node.before(d);d.append(summary);const body=document.createElement('div');d.append(body);body.append(node);return d;}
     function navState(){document.querySelectorAll('[data-ex-tab]').forEach(b=>{if(b.dataset.exTab===state.activeTab)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});}
     function renderShell(){
-      const side=document.createElement('aside');side.className='ex-sidebar';side.setAttribute('aria-label','學習單元');side.innerHTML='<div class="ex-brand"><b>🦊</b> 單字探險家</div><nav>'+nav.map(n=>'<button type="button" data-ex-tab="'+n[0]+'"><span>'+n[1]+'</span>'+n[2]+'</button>').join('')+'</nav><footer>每天一點，慢慢變熟練。<br>v2.7.1 · 學習資料預設保存在裝置</footer>';document.body.append(side);
+      const side=document.createElement('aside');side.className='ex-sidebar';side.setAttribute('aria-label','學習單元');side.innerHTML='<div class="ex-brand"><b>🦊</b> 單字探險家</div><nav>'+nav.map(n=>'<button type="button" data-ex-tab="'+n[0]+'"><span>'+n[1]+'</span>'+n[2]+'</button>').join('')+'</nav><footer>每天一點，慢慢變熟練。<br>v2.7.2 · 學習資料預設保存在裝置</footer>';document.body.append(side);
       const bottom=document.createElement('nav');bottom.className='ex-mobile';bottom.setAttribute('aria-label','常用學習功能');bottom.innerHTML=[['lexicon','🔍','查字'],['srs','🧠','複習'],['reader','📄','閱讀'],['speak','🎤','口說']].map(n=>'<button type="button" data-ex-tab="'+n[0]+'"><b>'+n[1]+'</b>'+n[2]+'</button>').join('')+'<button type="button" data-ex="all"><b>☰</b>全部</button>';document.body.append(bottom);
       const header=document.querySelector('body>header>div');if(header){const actions=document.createElement('div');actions.className='ex-head-actions';actions.innerHTML='<button type="button" class="ex-icon-btn" data-ex-tab="today">☀️ 今日</button><button type="button" class="ex-icon-btn" data-ex="appearance" aria-label="開啟閱讀與外觀設定">Aa 設定</button>';header.append(actions);}
       const drawer=document.getElementById('nav-list');if(drawer){const b=document.createElement('button');b.type='button';b.className='we-nav-item';b.dataset.exTab='today';b.textContent='☀️ 今日學習';drawer.prepend(b);}
       const today=document.createElement('section');today.id='panel-today';today.className='ex-today hidden';document.querySelector('main').prepend(today);
       const flow=document.createElement('div');flow.id='ex-flow';flow.hidden=true;document.querySelector('main').prepend(flow);
-      const version=document.getElementById('nav-version');if(version)version.textContent='v2.7.1';
+      const version=document.getElementById('nav-version');if(version)version.textContent='v2.7.2';
     }
     function renderToday(){
       const box=document.getElementById('panel-today');if(!box)return;

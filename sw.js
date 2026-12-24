@@ -16,7 +16,7 @@
  * 改版時請把 VERSION 往上加，舊快取會在 activate 時自動清掉。
  * ========================================================================== */
 
-const VERSION = 'v20';
+const VERSION = 'v21';
 const SHELL_CACHE = 'word-explorer-shell-' + VERSION;
 const CDN_CACHE = 'word-explorer-cdn-' + VERSION;
 
@@ -32,6 +32,10 @@ const SHELL_ASSETS = [
   './practice.js',
   './experience.js',
   './experience.css',
+  './practice.js?v=271',
+  './enhancements.js?v=271',
+  './experience.js?v=271',
+  './experience.css?v=271',
   './icons/favicon-48.png',
   './icons/icon-192.png',
   './icons/icon-512.png',

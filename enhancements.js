@@ -473,7 +473,7 @@
       recorderView = document.createElement('div'); recorderView.id = 'up-audio-tools';
       recorderView.innerHTML = card('🎧 本機錄音回放與評分說明',
         '<p>本機分數是辨識文字吻合度；AI 四項回饋主要根據轉錄與文字統計，均屬練習參考，並非音素、重音或語調分析。</p>' +
-        '<p>本機錄音與語音辨識使用同一裝置的麥克風。若裝置不支援同時運作，可分開使用。按下才要求麥克風權限；最多錄五分鐘，完成後可回放及下載。未按「保存到我的錄音」前，聲音只留在此頁記憶體；保存後留在本機錄音庫，不加入雲端備份。</p>' +
+        '<p>所有口說訓練與角色扮演使用相同的語音辨識方式，不會同時開啟本機錄音，以避免麥克風互相干擾。若想保存聲音檔，請使用此處獨立錄音（先結束語音辨識）。按下才要求麥克風權限；最多錄五分鐘，完成後可回放及下載。未按「保存到我的錄音」前，聲音只留在此頁記憶體；保存後留在本機錄音庫，不加入雲端備份。</p>' +
         '<div class="upgrade-actions">' + button('🎙️ 開始本機錄音', 'record-start') + button('⏹️ 停止並回放', 'record-stop', 'disabled') + '</div><p id="up-record-status" role="status">尚未錄音</p><audio id="up-record-audio" controls hidden></audio><a id="up-record-download" hidden>下載錄音</a>' + dataNotice());
     }
     box.insertBefore(recorderView, document.getElementById('speak-ai-status'));
@@ -496,6 +496,7 @@
   }
   api.showAudioState=showAudioState;
   api.isLocalAudioBusy=()=>recording;
+  api.openLocalAudioTools=()=>{if(!recorderView)return;const d=recorderView.closest('details');if(d)d.open=true;recorderView.scrollIntoView({behavior:'smooth',block:'center'});};
   api.stopLocalAudio=()=>stopAudio();
   async function startAudio(){
     if(recording)return;const status=document.getElementById('up-record-status');
@@ -609,6 +610,6 @@
 /* v2.3 UI / 學習流程；載入失敗仍可使用原有九個單元。 */
 (function(){
   if(typeof document==='undefined'||typeof document.createElement!=='function')return;
-  const css=document.createElement('link');css.rel='stylesheet';css.href='experience.css?v=271';document.head.append(css);
-  const js=document.createElement('script');js.src='experience.js?v=271';js.async=true;js.onerror=function(){console.warn('新版導覽載入失敗，原有單元仍可使用。');};document.head.append(js);
+  const css=document.createElement('link');css.rel='stylesheet';css.href='experience.css?v=272';document.head.append(css);
+  const js=document.createElement('script');js.src='experience.js?v=272';js.async=true;js.onerror=function(){console.warn('新版導覽載入失敗，原有單元仍可使用。');};document.head.append(js);
 })();

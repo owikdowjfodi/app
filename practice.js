@@ -1,4 +1,4 @@
-/* v2.7.1: pure dictionary / curriculum helpers and an explicit-end speech session. */
+/* v2.7.2: pure dictionary / curriculum helpers and an explicit-end speech session. */
 (function(root){
 'use strict';
 function key(s){return String(s||'').trim().toLowerCase();}
